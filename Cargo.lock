@@ -4927,6 +4927,7 @@ dependencies = [
  "micaterm-ui",
  "raw-window-handle",
  "regex",
+ "rusqlite",
  "russh",
  "rust-i18n",
  "serde",

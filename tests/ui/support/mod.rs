@@ -98,7 +98,7 @@ pub fn fake_services() -> WorkspaceServices {
         cli: micaterm::cli::CliService::Off,
         cli_install: None,
         agent_path: Some(Default::default()),
-        agent_history: None,
+        agent_history: Default::default(),
     }
 }
 

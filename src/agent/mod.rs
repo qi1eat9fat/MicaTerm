@@ -12,7 +12,11 @@ mod prompt;
 mod screen;
 mod state;
 
-pub use history::{Conversation, claude_config_dir, claude_conversations, conversation_time};
+pub use history::{
+    AgentHistoryDirs, Conversation, antigravity_config_dir, antigravity_conversations,
+    claude_config_dir, claude_conversations, codex_config_dir, codex_conversations,
+    conversation_time,
+};
 pub use hook::{HookSource, hook_event};
 pub use panel::{AGENT_PANEL_WIDTH, AgentPanel};
 pub use prep::{

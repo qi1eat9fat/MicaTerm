@@ -1,16 +1,25 @@
-//! 启动框里列的历史对话（2026-11-16 用户定：对话可以挑）：Claude Code 把每个文件夹的对话记在
-//! `<配置目录>/projects/<文件夹编码>/<会话 ID>.jsonl`，一行一条 JSON。这里只读标题和时间：
-//! 标题先用会话标题（`customTitle`，Claude 起的或用户改的），再用摘要（`summary`），再用最后一句
-//! 提问（`lastPrompt`），都没有时用第一句提问；什么都没有的（空会话）不列。
-//! 文件可能有几 MB，标题这几种记录在文件尾，只读尾部；第一句提问只读头部。
+//! 启动框里列的历史对话（2026-11-16 用户定：对话可以挑）：
+//! - Claude Code：`<配置目录>/projects/<文件夹编码>/<会话 ID>.jsonl`，一行一条 JSON。标题先用
+//!   会话标题（`customTitle`），再用摘要（`summary`），再用最后一句提问（`lastPrompt`），都没有时
+//!   用第一句提问；空会话不列。
+//! - Codex：`<CODEX_HOME>/sessions/YYYY/MM/DD/rollout-*.jsonl`（第一行 `session_meta` 带 `id` 和
+//!   `cwd`），配合 `session_index.jsonl`（`/rename` 改的标题）和 `state_*.sqlite`（`threads` 表，含
+//!   归档标记和标题）；空会话和已归档会话不列。
+//! - Antigravity CLI：`~/.gemini/antigravity-cli/conversation_summaries.db` 的
+//!   `conversation_summaries` 表，按 `workspace_uris` 匹配文件夹、过滤掉子 Agent 对话。
 
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use chrono::{DateTime, Datelike, Local};
+use chrono::{DateTime, Datelike, Local, NaiveDateTime, Utc};
+use rusqlite::types::ValueRef;
+use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
+
+use crate::cli::AgentKind;
 
 /// 最多列几个（按最近用过排）。
 const MAX_LISTED: usize = 50;
@@ -20,23 +29,82 @@ const TAIL_BYTES: u64 = 256 * 1024;
 const HEAD_BYTES: u64 = 256 * 1024;
 /// 标题最多几个字。
 const TITLE_CHARS: usize = 80;
+/// 读外部 Agent 的 SQLite 索引时最多等锁多久（不卡启动框）。
+const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_millis(200);
 
 /// 一个能接着的对话。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Conversation {
-    /// 会话 ID（文件名），`claude --resume <ID>` 用它。
+    /// 会话 ID，传给对应 Agent 的续聊参数。
     pub id: String,
     pub title: String,
     /// 最后一次写记录的时间。
     pub modified: SystemTime,
 }
 
+/// 各家 Agent 放对话记录的目录；生产按环境变量和用户目录找，测试默认全空（不碰真实主目录）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentHistoryDirs {
+    /// Claude Code：`CLAUDE_CONFIG_DIR` 或 `~/.claude`。
+    pub claude: Option<PathBuf>,
+    /// Codex：`CODEX_HOME` 或 `~/.codex`。
+    pub codex: Option<PathBuf>,
+    /// Antigravity CLI：`~/.gemini/antigravity-cli`。
+    pub antigravity: Option<PathBuf>,
+}
+
+impl AgentHistoryDirs {
+    /// 本机各家 Agent 的默认目录。
+    pub fn system() -> Self {
+        Self {
+            claude: claude_config_dir(),
+            codex: codex_config_dir(),
+            antigravity: antigravity_config_dir(),
+        }
+    }
+
+    /// 列出 `kind` 在 `folder` 里的历史对话，最近用过的在前。阻塞：会读文件或 SQLite，放到后台。
+    pub fn conversations(&self, kind: AgentKind, folder: &Path) -> Vec<Conversation> {
+        match kind {
+            AgentKind::ClaudeCode => self
+                .claude
+                .as_deref()
+                .map(|dir| claude_conversations(dir, folder))
+                .unwrap_or_default(),
+            AgentKind::Codex => self
+                .codex
+                .as_deref()
+                .map(|dir| codex_conversations(dir, folder))
+                .unwrap_or_default(),
+            AgentKind::Antigravity => self
+                .antigravity
+                .as_deref()
+                .map(|dir| antigravity_conversations(dir, folder))
+                .unwrap_or_default(),
+            AgentKind::Generic => Vec::new(),
+        }
+    }
+}
+
 /// Claude Code 放配置和对话记录的目录：`CLAUDE_CONFIG_DIR`，没设是 `~/.claude`。
 pub fn claude_config_dir() -> Option<PathBuf> {
-    std::env::var_os("CLAUDE_CONFIG_DIR")
+    env_dir("CLAUDE_CONFIG_DIR").or_else(|| dirs::home_dir().map(|home| home.join(".claude")))
+}
+
+/// Codex 放配置和对话记录的目录：`CODEX_HOME`，没设是 `~/.codex`。
+pub fn codex_config_dir() -> Option<PathBuf> {
+    env_dir("CODEX_HOME").or_else(|| dirs::home_dir().map(|home| home.join(".codex")))
+}
+
+/// Antigravity CLI 放配置和对话记录的目录：`~/.gemini/antigravity-cli`。
+pub fn antigravity_config_dir() -> Option<PathBuf> {
+    dirs::home_dir().map(|home| home.join(".gemini").join("antigravity-cli"))
+}
+
+fn env_dir(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|home| home.join(".claude")))
 }
 
 /// Claude Code 在 `folder` 里的对话，最近用过的在前，最多 [`MAX_LISTED`] 个。
@@ -73,6 +141,120 @@ pub fn claude_conversations(config: &Path, folder: &Path) -> Vec<Conversation> {
         })
         .take(MAX_LISTED)
         .collect()
+}
+
+/// Antigravity CLI 在 `folder` 里的对话，最近用过的在前，最多 [`MAX_LISTED`] 个。
+/// 读 `conversation_summaries.db`（只读），按 `workspace_uris` 匹配 `folder`，过滤子 Agent 对话。
+pub fn antigravity_conversations(config: &Path, folder: &Path) -> Vec<Conversation> {
+    let db_path = config.join("conversation_summaries.db");
+    let Some(conn) = open_readonly_sqlite(&db_path) else {
+        return Vec::new();
+    };
+    let keys = FolderKeys::new(folder);
+    let primary_sql = "SELECT conversation_id, title, preview, last_modified_time, workspace_uris \
+                       FROM conversation_summaries \
+                       WHERE parent_conversation_id = '' AND nesting_depth = 0";
+    let fallback_sql = "SELECT conversation_id, title, preview, last_modified_time, workspace_uris \
+                        FROM conversation_summaries";
+    let Ok(mut stmt) = conn
+        .prepare(primary_sql)
+        .or_else(|_| conn.prepare(fallback_sql))
+    else {
+        return Vec::new();
+    };
+    let Ok(mut rows) = stmt.query([]) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    while let Ok(Some(row)) = rows.next() {
+        let Ok(id) = row.get::<_, String>(0) else {
+            continue;
+        };
+        let id = id.trim();
+        if id.is_empty() {
+            continue;
+        }
+        let uris_raw = row.get::<_, String>(4).unwrap_or_default();
+        if !workspace_uris_match(&uris_raw, &keys) {
+            continue;
+        }
+        let title = row.get::<_, String>(1).unwrap_or_default();
+        let preview = row.get::<_, String>(2).unwrap_or_default();
+        let Some(title) = clean(&title).or_else(|| clean(&preview)) else {
+            continue;
+        };
+        let modified = row
+            .get_ref(3)
+            .ok()
+            .and_then(parse_sqlite_time)
+            .unwrap_or(UNIX_EPOCH);
+        found.push(Conversation {
+            id: id.to_string(),
+            title,
+            modified,
+        });
+    }
+    found.sort_by_key(|item| std::cmp::Reverse(item.modified));
+    found.truncate(MAX_LISTED);
+    found
+}
+
+/// Codex 在 `folder` 里的对话，最近用过的在前，最多 [`MAX_LISTED`] 个。
+/// 结合 `session_index.jsonl`、`state_*.sqlite` 和 `sessions/**/*.jsonl` 读取，跳过已归档和空会话。
+pub fn codex_conversations(config: &Path, folder: &Path) -> Vec<Conversation> {
+    let keys = FolderKeys::new(folder);
+    let index_titles = codex_session_index_titles(&config.join("session_index.jsonl"));
+    let sqlite = codex_sqlite_state(config, &keys, &index_titles);
+
+    let mut by_id: HashMap<String, Conversation> = sqlite.matching;
+    let mut files = Vec::new();
+    collect_jsonl_files(&config.join("sessions"), &mut files);
+    files.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
+
+    let mut matched_files = 0usize;
+    for (file_modified, path) in files {
+        let Some((id, cwd)) = codex_rollout_meta(&path) else {
+            continue;
+        };
+        if sqlite.archived.contains(&id) {
+            continue;
+        }
+        if !keys.matches(Path::new(&cwd)) {
+            continue;
+        }
+        let title = index_titles
+            .get(&id)
+            .cloned()
+            .or_else(|| sqlite.titles.get(&id).cloned())
+            .or_else(|| codex_rollout_first_prompt(&path));
+        let Some(title) = title else {
+            continue;
+        };
+        by_id
+            .entry(id.clone())
+            .and_modify(|existing| {
+                if file_modified > existing.modified {
+                    existing.modified = file_modified;
+                }
+                if index_titles.contains_key(&id) {
+                    existing.title = title.clone();
+                }
+            })
+            .or_insert(Conversation {
+                id,
+                title,
+                modified: file_modified,
+            });
+        matched_files += 1;
+        if matched_files >= MAX_LISTED {
+            break;
+        }
+    }
+
+    let mut listed: Vec<Conversation> = by_id.into_values().collect();
+    listed.sort_by_key(|item| std::cmp::Reverse(item.modified));
+    listed.truncate(MAX_LISTED);
+    listed
 }
 
 /// Claude Code 给文件夹起的记录目录名：字母和数字以外的字符都换成 `-`
@@ -154,6 +336,428 @@ fn first_prompt<'a>(lines: impl Iterator<Item = &'a str>) -> Option<String> {
                 .then(|| clean(text))
                 .flatten()
         })
+}
+
+/// 从 `session_index.jsonl` 读取每个会话 ID 的最新标题（`/rename` 会往后追加）。
+fn codex_session_index_titles(path: &Path) -> HashMap<String, String> {
+    let Ok(file) = File::open(path) else {
+        return HashMap::new();
+    };
+    let mut titles = HashMap::new();
+    for line in BufReader::new(file).lines().map_while(Result::ok) {
+        let Ok(record) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let Some(id) = record
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        else {
+            continue;
+        };
+        if let Some(title) = record
+            .get("thread_name")
+            .and_then(Value::as_str)
+            .and_then(clean)
+        {
+            titles.insert(id.to_string(), title);
+        }
+    }
+    titles
+}
+
+#[derive(Default)]
+struct CodexSqliteState {
+    matching: HashMap<String, Conversation>,
+    titles: HashMap<String, String>,
+    archived: HashSet<String>,
+}
+
+/// 找到 `<codex_home>` 下版本号最新的 `state_<N>.sqlite`（或 `state.sqlite`）。
+fn newest_codex_state_db(config: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(config).ok()?;
+    let mut best: Option<(u64, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let rank = if name == "state.sqlite" {
+            Some(0)
+        } else {
+            name.strip_prefix("state_")
+                .and_then(|rest| rest.strip_suffix(".sqlite"))
+                .and_then(|num| num.parse::<u64>().ok())
+                .map(|n| n + 1)
+        };
+        if let Some(rank) = rank
+            && best.as_ref().is_none_or(|(best_rank, _)| rank > *best_rank)
+        {
+            best = Some((rank, path));
+        }
+    }
+    best.map(|(_, path)| path)
+}
+
+/// 从 Codex 的 `state_*.sqlite` 的 `threads` 表读会话标题、归档状态以及本目录会话。
+fn codex_sqlite_state(
+    config: &Path,
+    keys: &FolderKeys,
+    index_titles: &HashMap<String, String>,
+) -> CodexSqliteState {
+    let mut state = CodexSqliteState::default();
+    let Some(db_path) = newest_codex_state_db(config) else {
+        return state;
+    };
+    let Some(conn) = open_readonly_sqlite(&db_path) else {
+        return state;
+    };
+    let Ok(mut stmt) = conn.prepare("SELECT id, cwd, title, updated_at, archived FROM threads")
+    else {
+        return state;
+    };
+    let Ok(mut rows) = stmt.query([]) else {
+        return state;
+    };
+    while let Ok(Some(row)) = rows.next() {
+        let Ok(id) = row.get::<_, String>(0) else {
+            continue;
+        };
+        let id = id.trim();
+        if id.is_empty() {
+            continue;
+        }
+        let archived = row.get::<_, i64>(4).unwrap_or(0) != 0;
+        if archived {
+            state.archived.insert(id.to_string());
+            continue;
+        }
+        let sqlite_title = row.get::<_, String>(2).ok().and_then(|t| clean(&t));
+        if let Some(title) = &sqlite_title {
+            state.titles.insert(id.to_string(), title.clone());
+        }
+        let cwd = row.get::<_, String>(1).unwrap_or_default();
+        if cwd.is_empty() || !keys.matches(Path::new(&cwd)) {
+            continue;
+        }
+        let Some(title) = index_titles.get(id).cloned().or(sqlite_title) else {
+            continue;
+        };
+        let modified = row
+            .get_ref(3)
+            .ok()
+            .and_then(parse_sqlite_time)
+            .unwrap_or(UNIX_EPOCH);
+        state.matching.insert(
+            id.to_string(),
+            Conversation {
+                id: id.to_string(),
+                title,
+                modified,
+            },
+        );
+    }
+    state
+}
+
+/// 递归收集 `dir` 下所有 `.jsonl` 文件和它们的修改时间。
+fn collect_jsonl_files(dir: &Path, out: &mut Vec<(SystemTime, PathBuf)>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.is_dir() {
+            collect_jsonl_files(&path, out);
+        } else if meta.is_file() && path.extension().is_some_and(|ext| ext == "jsonl") {
+            out.push((meta.modified().unwrap_or(UNIX_EPOCH), path));
+        }
+    }
+}
+
+/// 读 Codex rollout 文件前几行里的 `session_meta`（`id` 和 `cwd`）。
+fn codex_rollout_meta(path: &Path) -> Option<(String, String)> {
+    let file = File::open(path).ok()?;
+    for line in BufReader::new(file).lines().take(8).map_while(Result::ok) {
+        if !line.contains("\"session_meta\"") {
+            continue;
+        }
+        let Ok(record) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if record.get("type").and_then(Value::as_str) != Some("session_meta") {
+            continue;
+        }
+        let payload = record.get("payload")?;
+        let id = payload
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())?;
+        let cwd = payload
+            .get("cwd")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|cwd| !cwd.is_empty())?;
+        return Some((id.to_string(), cwd.to_string()));
+    }
+    None
+}
+
+/// 读 Codex rollout 文件头部里的第一句用户提问：优先 `event_msg` 的 `user_message`，
+/// 其次 `response_item` 里非系统注入的 `user` 消息。
+fn codex_rollout_first_prompt(path: &Path) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    let mut head = Vec::new();
+    (&mut file).take(HEAD_BYTES).read_to_end(&mut head).ok()?;
+    let text = String::from_utf8_lossy(&head);
+    let mut fallback = None;
+    for line in text.lines() {
+        let maybe_event = line.contains("\"user_message\"");
+        let maybe_item = fallback.is_none() && line.contains("\"response_item\"");
+        if !maybe_event && !maybe_item {
+            continue;
+        }
+        let Ok(record) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        match record.get("type").and_then(Value::as_str) {
+            Some("event_msg") => {
+                let Some(payload) = record.get("payload") else {
+                    continue;
+                };
+                if payload.get("type").and_then(Value::as_str) != Some("user_message") {
+                    continue;
+                }
+                if let Some(prompt) = payload
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .and_then(clean)
+                {
+                    return Some(prompt);
+                }
+            }
+            Some("response_item") if fallback.is_none() => {
+                let Some(payload) = record.get("payload") else {
+                    continue;
+                };
+                if payload.get("type").and_then(Value::as_str) != Some("message")
+                    || payload.get("role").and_then(Value::as_str) != Some("user")
+                {
+                    continue;
+                }
+                if let Some(text) = codex_message_text(payload.get("content")) {
+                    let trimmed = text.trim_start();
+                    if !trimmed.starts_with('<') && !trimmed.starts_with("# AGENTS.md") {
+                        fallback = clean(text);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    fallback
+}
+
+fn codex_message_text(content: Option<&Value>) -> Option<&str> {
+    match content? {
+        Value::String(text) => Some(text.as_str()),
+        Value::Array(blocks) => blocks.iter().find_map(|block| {
+            let kind = block.get("type").and_then(Value::as_str)?;
+            matches!(kind, "input_text" | "text")
+                .then(|| block.get("text").and_then(Value::as_str))
+                .flatten()
+        }),
+        _ => None,
+    }
+}
+
+fn open_readonly_sqlite(path: &Path) -> Option<Connection> {
+    if !path.is_file() {
+        return None;
+    }
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
+    let _ = conn.busy_timeout(SQLITE_BUSY_TIMEOUT);
+    Some(conn)
+}
+
+fn parse_sqlite_time(value: ValueRef<'_>) -> Option<SystemTime> {
+    match value {
+        ValueRef::Integer(n) => unix_time(n),
+        ValueRef::Real(n) if n.is_finite() => unix_time(n as i64),
+        ValueRef::Text(bytes) => std::str::from_utf8(bytes).ok().and_then(parse_time_str),
+        _ => None,
+    }
+}
+
+fn unix_time(raw: i64) -> Option<SystemTime> {
+    if raw <= 0 {
+        return None;
+    }
+    let duration = if raw >= 100_000_000_000 {
+        Duration::from_millis(raw as u64)
+    } else {
+        Duration::from_secs(raw as u64)
+    };
+    UNIX_EPOCH.checked_add(duration)
+}
+
+fn parse_time_str(raw: &str) -> Option<SystemTime> {
+    let text = raw.trim();
+    if text.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(text) {
+        return Some(dt.into());
+    }
+    // Go 的 SQLite 时间常见格式："2026-11-28 15:41:04.753241+00:00"（日期和时间之间是空格）。
+    if let Some((date, rest)) = text.split_once(' ') {
+        let rfc = format!("{date}T{rest}");
+        if let Ok(dt) = DateTime::parse_from_rfc3339(&rfc) {
+            return Some(dt.into());
+        }
+    }
+    if let Ok(naive) = NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f") {
+        let dt = DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc);
+        return Some(dt.into());
+    }
+    text.parse::<i64>().ok().and_then(unix_time)
+}
+
+/// 判断 Antigravity 的 `workspace_uris`（JSON 数组，元素为 `file://` URI 或路径）是否包含目标文件夹。
+fn workspace_uris_match(raw: &str, keys: &FolderKeys) -> bool {
+    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(raw) else {
+        return false;
+    };
+    items
+        .iter()
+        .filter_map(Value::as_str)
+        .filter_map(|uri| file_uri_to_path(uri).or_else(|| Some(PathBuf::from(uri))))
+        .any(|path| keys.matches(&path))
+}
+
+/// 把 `file://` URI 解码成本地路径（处理 `%20`、中文 percent-encoding、Windows 盘符前的 `/`）。
+fn file_uri_to_path(uri: &str) -> Option<PathBuf> {
+    let rest = uri
+        .trim()
+        .strip_prefix("file://")
+        .or_else(|| uri.trim().strip_prefix("FILE://"))?;
+    let rest = rest
+        .strip_prefix("localhost/")
+        .or_else(|| rest.strip_prefix("LOCALHOST/"))
+        .map(|tail| format!("/{tail}"))
+        .unwrap_or_else(|| rest.to_string());
+    let decoded = percent_decode(&rest)?;
+    if let Some(after_slash) = decoded.strip_prefix('/') {
+        let bytes = after_slash.as_bytes();
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            return Some(PathBuf::from(after_slash));
+        }
+        return Some(PathBuf::from(decoded));
+    }
+    // `file://server/share/path` -> UNC 路径 `\\server\share\path`。
+    if !decoded.is_empty() {
+        return Some(PathBuf::from(format!("\\\\{}", decoded.replace('/', "\\"))));
+    }
+    None
+}
+
+fn percent_decode(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).ok()
+}
+
+fn hex_val(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// 目标文件夹的归一化键，用于不区分分隔符、末尾斜杠和 Windows 盘符大小写地比较路径。
+struct FolderKeys {
+    lexical: String,
+    canonical: Option<String>,
+}
+
+impl FolderKeys {
+    fn new(folder: &Path) -> Self {
+        let lexical = normalize_path_key(folder);
+        let canonical = dunce::canonicalize(folder)
+            .ok()
+            .map(|p| normalize_path_key(&p))
+            .filter(|key| key != &lexical);
+        Self { lexical, canonical }
+    }
+
+    fn matches(&self, candidate: &Path) -> bool {
+        let key = normalize_path_key(candidate);
+        if key == self.lexical || self.canonical.as_deref() == Some(key.as_str()) {
+            return true;
+        }
+        if let Ok(canon) = dunce::canonicalize(candidate) {
+            let canon_key = normalize_path_key(&canon);
+            return canon_key == self.lexical
+                || self.canonical.as_deref() == Some(canon_key.as_str());
+        }
+        false
+    }
+}
+
+fn normalize_path_key(path: &Path) -> String {
+    let raw = dunce::simplified(path).to_string_lossy();
+    let stripped = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw.into_owned()
+    };
+    let mut normalized = stripped.replace('\\', "/");
+    while normalized.len() > 1 && normalized.ends_with('/') {
+        let bytes = normalized.as_bytes();
+        // 保留 Windows 盘符根路径 `C:/`。
+        if bytes.len() == 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            break;
+        }
+        normalized.pop();
+    }
+    let is_windows_drive = {
+        let bytes = normalized.as_bytes();
+        bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+    };
+    if cfg!(windows) || is_windows_drive {
+        normalized.to_lowercase()
+    } else {
+        normalized
+    }
 }
 
 /// 标题只要一行：空白并成一个空格，太长截断。
@@ -263,6 +867,207 @@ mod tests {
             "空会话不列；最近的在前"
         );
         assert_eq!(listed[0].modified, at(30));
+    }
+
+    #[test]
+    fn antigravity_conversations_filter_by_workspace_and_skip_subagents() {
+        let config = tempfile::tempdir().unwrap();
+        let folder = Path::new(r"E:\vibe\工作 目录");
+        assert!(antigravity_conversations(config.path(), folder).is_empty());
+
+        let db = Connection::open(config.path().join("conversation_summaries.db")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE conversation_summaries (
+                conversation_id TEXT PRIMARY KEY,
+                title TEXT NOT NULL DEFAULT '',
+                preview TEXT NOT NULL DEFAULT '',
+                last_modified_time DATETIME NOT NULL,
+                workspace_uris TEXT NOT NULL,
+                parent_conversation_id TEXT NOT NULL DEFAULT '',
+                nesting_depth INTEGER NOT NULL DEFAULT 0
+            );",
+        )
+        .unwrap();
+        let insert = "INSERT INTO conversation_summaries VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
+        db.execute(
+            insert,
+            (
+                "older",
+                "",
+                "用预览当标题",
+                "2026-11-27 10:00:00+00:00",
+                r#"["file:///E:/vibe/%E5%B7%A5%E4%BD%9C%20%E7%9B%AE%E5%BD%95"]"#,
+                "",
+                0,
+            ),
+        )
+        .unwrap();
+        db.execute(
+            insert,
+            (
+                "newest",
+                "最近一次",
+                "预览",
+                "2026-11-28 15:41:04.753241+00:00",
+                r#"["file:///e:/vibe/工作 目录"]"#,
+                "",
+                0,
+            ),
+        )
+        .unwrap();
+        db.execute(
+            insert,
+            (
+                "subagent",
+                "子任务",
+                "",
+                "2026-11-29 01:00:00+00:00",
+                r#"["file:///E:/vibe/工作 目录"]"#,
+                "newest",
+                1,
+            ),
+        )
+        .unwrap();
+        db.execute(
+            insert,
+            (
+                "other-folder",
+                "别的目录",
+                "",
+                "2026-11-29 02:00:00+00:00",
+                r#"["file:///E:/vibe/other"]"#,
+                "",
+                0,
+            ),
+        )
+        .unwrap();
+        db.execute(
+            insert,
+            (
+                "empty",
+                "   ",
+                "",
+                "2026-11-29 03:00:00+00:00",
+                r#"["file:///E:/vibe/工作 目录"]"#,
+                "",
+                0,
+            ),
+        )
+        .unwrap();
+        drop(db);
+
+        let listed = antigravity_conversations(config.path(), folder);
+        let seen: Vec<(&str, &str)> = listed
+            .iter()
+            .map(|it| (it.id.as_str(), it.title.as_str()))
+            .collect();
+        assert_eq!(
+            seen,
+            [("newest", "最近一次"), ("older", "用预览当标题")],
+            "按目录过滤、最近的在前、子 Agent 和空会话不列"
+        );
+    }
+
+    #[test]
+    fn codex_conversations_combine_rollouts_index_and_sqlite() {
+        let config = tempfile::tempdir().unwrap();
+        let folder = Path::new(r"E:\vibe\MicaTerm");
+        assert!(codex_conversations(config.path(), folder).is_empty());
+
+        let day = config.path().join("sessions").join("2026").join("11").join("28");
+        std::fs::create_dir_all(&day).unwrap();
+        let at = |secs: u64| UNIX_EPOCH + Duration::from_secs(secs);
+
+        // 1. 普通 rollout：带 Windows `\\?\` 前缀、跳过 `<environment_context>` 取真正用户提问。
+        write(
+            &day,
+            "rollout-2026-11-28T10-00-00-id-rollout",
+            &[
+                r#"{"type":"session_meta","payload":{"id":"id-rollout","cwd":"\\\\?\\E:\\vibe\\MicaTerm"}}"#,
+                r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>win</environment_context>"}]}}"#,
+                r#"{"type":"event_msg","payload":{"type":"user_message","message":"  修一下 agy 续聊  "}}"#,
+            ],
+            at(1_795_800_100),
+        );
+
+        // 2. 在 session_index.jsonl 里改过名的会话：取最后一次改的名字。
+        write(
+            &day,
+            "rollout-2026-11-28T11-00-00-id-renamed",
+            &[
+                r#"{"type":"session_meta","payload":{"id":"id-renamed","cwd":"e:/vibe/micaterm/"}}"#,
+                r#"{"type":"event_msg","payload":{"type":"user_message","message":"原始提问"}}"#,
+            ],
+            at(1_795_800_300),
+        );
+        std::fs::write(
+            config.path().join("session_index.jsonl"),
+            concat!(
+                r#"{"id":"id-renamed","thread_name":"旧名字"}"#,
+                "\n",
+                r#"{"id":"id-renamed","thread_name":"新名字"}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+
+        // 3. 别的目录和已归档会话都不列。
+        write(
+            &day,
+            "rollout-2026-11-28T12-00-00-id-other",
+            &[
+                r#"{"type":"session_meta","payload":{"id":"id-other","cwd":"E:\\vibe\\other"}}"#,
+                r#"{"type":"event_msg","payload":{"type":"user_message","message":"别的项目"}}"#,
+            ],
+            at(1_795_800_500),
+        );
+        write(
+            &day,
+            "rollout-2026-11-28T12-30-00-id-archived",
+            &[
+                r#"{"type":"session_meta","payload":{"id":"id-archived","cwd":"E:\\vibe\\MicaTerm"}}"#,
+                r#"{"type":"event_msg","payload":{"type":"user_message","message":"已归档"}}"#,
+            ],
+            at(1_795_800_600),
+        );
+
+        // 4. state_5.sqlite：标记 id-archived 归档，另有一条仅在 sqlite 里的会话。
+        let db = Connection::open(config.path().join("state_5.sqlite")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE threads (
+                id TEXT PRIMARY KEY,
+                cwd TEXT NOT NULL,
+                title TEXT NOT NULL,
+                updated_at INTEGER NOT NULL,
+                archived INTEGER NOT NULL DEFAULT 0
+            );",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO threads VALUES (?1, ?2, ?3, ?4, ?5)",
+            ("id-archived", r"E:\vibe\MicaTerm", "已归档", 1_795_800_600i64, 1),
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO threads VALUES (?1, ?2, ?3, ?4, ?5)",
+            ("id-sqlite", r"E:\vibe\MicaTerm", "来自 SQLite 的会话", 1_795_800_200i64, 0),
+        )
+        .unwrap();
+        drop(db);
+
+        let listed = codex_conversations(config.path(), folder);
+        let seen: Vec<(&str, &str)> = listed
+            .iter()
+            .map(|it| (it.id.as_str(), it.title.as_str()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("id-renamed", "新名字"),
+                ("id-sqlite", "来自 SQLite 的会话"),
+                ("id-rollout", "修一下 agy 续聊"),
+            ]
+        );
     }
 
     #[test]

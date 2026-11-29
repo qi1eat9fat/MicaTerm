@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui_kit::ClipboardItem;
+use micaterm::agent::AgentHistoryDirs;
 use micaterm::app::{RestartAgent, ShowAgent};
 use micaterm::workspace::RightPanel;
 use micaterm_terminal::LocalLaunch;
@@ -225,7 +226,10 @@ fn the_start_dialog_picks_the_folder_and_the_conversation(cx: &mut TestAppContex
     let history = tempfile::tempdir().unwrap();
     let provider = fake_local_terminals();
     let services = WorkspaceServices {
-        agent_history: Some(history.path().to_path_buf()),
+        agent_history: AgentHistoryDirs {
+            claude: Some(history.path().to_path_buf()),
+            ..Default::default()
+        },
         ..services_with_terminals(provider.clone())
     };
     let (handle, workspace) = open_workspace_with(cx, settings_store(), services);
@@ -347,15 +351,15 @@ fn the_start_dialog_picks_the_folder_and_the_conversation(cx: &mut TestAppContex
     );
 }
 
-/// Codex 不能接着以前的对话：启动框里只有「新对话」，下面说它只能开新对话。
+/// 认不出的 Agent 不能接着以前的对话：启动框里只有「新对话」，下面说它只能开新对话。
 #[gpui_kit::test]
 fn an_agent_that_cannot_resume_only_starts_new_conversations(cx: &mut TestAppContext) {
     let provider = fake_local_terminals();
-    let (handle, _workspace) = open(cx, provider.clone(), true, Some("codex"), None);
+    let (handle, _workspace) = open(cx, provider.clone(), true, Some("aider"), None);
     dispatch(cx, handle, ShowAgent);
     assert_eq!(
         label(cx, handle, "agent-prep-conversation-note").as_deref(),
-        Some("Codex can only start a new conversation")
+        Some("aider can only start a new conversation")
     );
     assert!(!has(cx, handle, ("agent-prep-conversation", 0usize)));
     let before = provider.launches().len();
@@ -365,6 +369,140 @@ fn an_agent_that_cannot_resume_only_starts_new_conversations(cx: &mut TestAppCon
     cx.run_until_parked();
     assert_eq!(provider.launches().len(), before + 1);
     assert!(provider.launches()[before].args.is_empty());
+}
+
+/// Antigravity CLI（`agy`）和 Codex 也支持在启动框列出历史对话并按各自的续聊参数启动。
+#[gpui_kit::test]
+fn antigravity_and_codex_list_and_resume_their_conversations(cx: &mut TestAppContext) {
+    let agy_dir = tempfile::tempdir().unwrap();
+    let codex_dir = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("project");
+    std::fs::create_dir(&folder).unwrap();
+
+    // 写一条 Antigravity CLI 历史记录到 conversation_summaries.db。
+    let folder_uri = {
+        let normalized = folder.to_string_lossy().replace('\\', "/");
+        if normalized.starts_with('/') {
+            format!("file://{normalized}")
+        } else {
+            format!("file:///{normalized}")
+        }
+    };
+    let db = rusqlite::Connection::open(agy_dir.path().join("conversation_summaries.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE conversation_summaries (
+            conversation_id TEXT PRIMARY KEY,
+            title TEXT NOT NULL DEFAULT '',
+            preview TEXT NOT NULL DEFAULT '',
+            last_modified_time DATETIME NOT NULL,
+            workspace_uris TEXT NOT NULL,
+            parent_conversation_id TEXT NOT NULL DEFAULT '',
+            nesting_depth INTEGER NOT NULL DEFAULT 0
+        );",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO conversation_summaries VALUES (?1, ?2, ?3, ?4, ?5, '', 0)",
+        (
+            "agy-conv-1",
+            "排查远端磁盘",
+            "",
+            "2026-11-28 15:41:04+00:00",
+            serde_json::json!([folder_uri]).to_string(),
+        ),
+    )
+    .unwrap();
+    drop(db);
+
+    // 写一条 Codex 历史记录到 sessions/2026/11/28/rollout-*.jsonl。
+    let day = codex_dir
+        .path()
+        .join("sessions")
+        .join("2026")
+        .join("11")
+        .join("28");
+    std::fs::create_dir_all(&day).unwrap();
+    let rollout = day.join("rollout-2026-11-28T10-00-00-codex-conv-1.jsonl");
+    let meta = serde_json::json!({
+        "type": "session_meta",
+        "payload": {
+            "id": "codex-conv-1",
+            "cwd": folder.to_string_lossy(),
+        }
+    });
+    let prompt = serde_json::json!({
+        "type": "event_msg",
+        "payload": {
+            "type": "user_message",
+            "message": "检查 nginx 配置",
+        }
+    });
+    std::fs::write(&rollout, format!("{meta}\n{prompt}\n")).unwrap();
+
+    let provider = fake_local_terminals();
+    let services = WorkspaceServices {
+        agent_history: AgentHistoryDirs {
+            claude: None,
+            codex: Some(codex_dir.path().to_path_buf()),
+            antigravity: Some(agy_dir.path().to_path_buf()),
+        },
+        ..services_with_terminals(provider.clone())
+    };
+    let (handle, workspace) = open_workspace_with(cx, settings_store(), services);
+    cx.update(|cx| {
+        let settings = workspace.read(cx).settings().clone();
+        settings.update(cx, |store, cx| {
+            store.update(
+                |settings| {
+                    settings.cli.enabled = true;
+                    settings.cli.agent_command = Some("agy".into());
+                    settings.cli.agent_directory = Some(folder.clone());
+                },
+                cx,
+            )
+        })
+    });
+    cx.run_until_parked();
+
+    // 1. agy：自动选中最近一条对话，启动带 `--conversation <ID>`。
+    let before = provider.launches().len();
+    dispatch(cx, handle, ShowAgent);
+    assert_eq!(
+        label(cx, handle, ("agent-prep-conversation", 0usize)).as_deref(),
+        Some("排查远端磁盘 (selected)")
+    );
+    in_frame(cx, handle, |window, cx| {
+        window.click("agent-prep-start", cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        provider.launches()[before].args,
+        ["--conversation", "agy-conv-1"]
+    );
+
+    // 2. 切到 codex，重新开始：自动选中 Codex 的对话，启动带 `resume <ID>`。
+    cx.update(|cx| {
+        let settings = workspace.read(cx).settings().clone();
+        settings.update(cx, |store, cx| {
+            store.update(
+                |settings| settings.cli.agent_command = Some("codex".into()),
+                cx,
+            )
+        })
+    });
+    cx.run_until_parked();
+    let before = provider.launches().len();
+    dispatch(cx, handle, RestartAgent);
+    assert_eq!(
+        label(cx, handle, ("agent-prep-conversation", 0usize)).as_deref(),
+        Some("检查 nginx 配置 (selected)")
+    );
+    in_frame(cx, handle, |window, cx| {
+        window.click("agent-prep-start", cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(provider.launches()[before].args, ["resume", "codex-conv-1"]);
 }
 
 /// 外部 CLI 没启用：先确认，确认后打开总开关再启动；取消就什么也不做。

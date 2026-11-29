@@ -90,7 +90,7 @@ pub type ListConversations = Arc<dyn Fn(&Path) -> Vec<Conversation> + Send + Syn
 pub struct StartOptions {
     /// 默认的文件夹：设置里记着的；没有（或不在了）是主目录。`None` 只在连主目录都找不到时。
     pub directory: Option<PathBuf>,
-    /// 列文件夹里的历史对话；`None` 是这个 Agent 不能接着以前的对话（Codex、认不出的程序）。
+    /// 列文件夹里的历史对话；`None` 是这个 Agent 不能接着以前的对话（认不出的程序）。
     pub history: Option<ListConversations>,
 }
 

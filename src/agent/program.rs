@@ -35,15 +35,22 @@ pub struct AgentProgram {
 }
 
 impl AgentProgram {
-    /// 能不能接着以前的对话（启动框列不列历史对话）：只有 Claude Code 认得 `--resume`。
+    /// 能不能接着以前的对话（启动框列不列历史对话）：Claude Code、Codex、Antigravity CLI 都支持。
     pub fn can_resume(&self) -> bool {
-        self.kind == Some(AgentKind::ClaudeCode)
+        matches!(
+            self.kind,
+            Some(AgentKind::ClaudeCode | AgentKind::Codex | AgentKind::Antigravity)
+        )
     }
 
     /// 接着对话 `id` 要加的参数（放在命令行后面、交卡片的说明前面）；不能接着时 `None`。
     pub fn resume_args(&self, id: &str) -> Option<Vec<String>> {
-        self.can_resume()
-            .then(|| vec!["--resume".to_string(), id.to_string()])
+        match self.kind? {
+            AgentKind::ClaudeCode => Some(vec!["--resume".to_string(), id.to_string()]),
+            AgentKind::Codex => Some(vec!["resume".to_string(), id.to_string()]),
+            AgentKind::Antigravity => Some(vec!["--conversation".to_string(), id.to_string()]),
+            AgentKind::Generic => None,
+        }
     }
 }
 
@@ -397,7 +404,7 @@ mod tests {
     }
 
     #[test]
-    fn only_claude_code_resumes_a_conversation() {
+    fn known_agents_resume_with_their_own_arguments() {
         let empty = OsStr::new("");
         let claude = agent_program_in(Some("claude"), empty, None, &[]).unwrap();
         assert!(claude.can_resume());
@@ -405,9 +412,24 @@ mod tests {
             claude.resume_args("abc").unwrap(),
             ["--resume".to_string(), "abc".to_string()]
         );
+
         let codex = agent_program_in(Some("codex"), empty, None, &[]).unwrap();
-        assert!(!codex.can_resume());
-        assert_eq!(codex.resume_args("abc"), None);
+        assert!(codex.can_resume());
+        assert_eq!(
+            codex.resume_args("abc").unwrap(),
+            ["resume".to_string(), "abc".to_string()]
+        );
+
+        let agy = agent_program_in(Some("agy"), empty, None, &[]).unwrap();
+        assert!(agy.can_resume());
+        assert_eq!(
+            agy.resume_args("abc").unwrap(),
+            ["--conversation".to_string(), "abc".to_string()]
+        );
+
+        let other = agent_program_in(Some("aider"), empty, None, &[]).unwrap();
+        assert!(!other.can_resume());
+        assert_eq!(other.resume_args("abc"), None);
     }
 
     #[test]

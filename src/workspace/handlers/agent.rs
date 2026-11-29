@@ -20,7 +20,7 @@ use micaterm_terminal::{LocalLaunch, LocalShell, TerminalView};
 
 use crate::agent::{
     AgentPanel, AgentProgram, Handoff, ListConversations, Prep, StartChoice, StartOptions,
-    agent_program_on, claude_conversations, handoff_prompt, open_prep_dialog, prep_steps,
+    agent_program_on, handoff_prompt, open_prep_dialog, prep_steps,
 };
 use crate::app::{RestartAgent, ShowAgent};
 use crate::card::CardId;
@@ -132,12 +132,12 @@ impl Workspace {
                 .filter(|directory| directory.is_dir())
                 .or_else(dirs::home_dir),
             history: program.can_resume().then(|| -> ListConversations {
-                match self.services.agent_history.clone() {
-                    Some(config) => {
-                        Arc::new(move |folder: &Path| claude_conversations(&config, folder))
-                    }
-                    None => Arc::new(|_: &Path| Vec::new()),
-                }
+                let kind = program.kind;
+                let dirs = self.services.agent_history.clone();
+                Arc::new(move |folder: &Path| {
+                    kind.map(|kind| dirs.conversations(kind, folder))
+                        .unwrap_or_default()
+                })
             }),
         });
         let card = give
