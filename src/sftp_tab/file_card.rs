@@ -849,7 +849,7 @@ impl FileCard {
                                             cx,
                                         );
                                     })
-                                    .child(Icon::new(CatalogIcon::RefreshCw).size(px(10.)))
+                                    .child(Icon::new(CatalogIcon::RefreshCw).size(px(12.)))
                                     .child(label),
                             )
                         },

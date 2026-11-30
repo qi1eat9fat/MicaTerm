@@ -315,19 +315,19 @@ fn closing_the_last_tab_shows_the_new_tab_page(cx: &mut TestAppContext) {
     assert_in_front(cx, handle, 3);
 }
 
-/// 标签不随内容伸缩，一律宽 152；放不下时横向滚动，新开的标签露出来，滚轮能滚回去。
+/// 标签不随内容伸缩，一律宽 168；放不下时横向滚动，新开的标签露出来，滚轮能滚回去。
 #[gpui_kit::test]
 fn tabs_keep_their_width_and_the_track_scrolls(cx: &mut TestAppContext) {
     let (handle, workspace, _) = open_tabs(cx, 10);
 
     in_frame(cx, handle, |window, _| {
         let track = window.find("tab-track").bounds();
-        assert!(track.size.width < px(152. * 10.), "{track:?}");
+        assert!(track.size.width < px(168. * 10.), "{track:?}");
         assert!(track.right() <= window.find("new-tab").bounds().left());
         for id in 1..=10 {
             assert_eq!(
                 window.find(tab(id)).bounds().size.width,
-                px(152.),
+                px(168.),
                 "tab {id}"
             );
         }

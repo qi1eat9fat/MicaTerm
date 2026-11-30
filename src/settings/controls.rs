@@ -344,7 +344,7 @@ pub fn segmented_with_height(
                 .px(space::SPACE_10)
                 .rounded(size::RADIUS_MD)
                 .text_size(scale.sm)
-                .line_height(px(16.))
+                .line_height(px(18.))
                 .cursor_pointer()
                 .map(|button| {
                     if chosen {

@@ -153,7 +153,7 @@ impl AgentPanel {
                         )
                         .sm()
                         // 刷新箭头画出来比关闭的 × 大一圈，单独小一号。
-                        .icon_size(px(10.))
+                        .icon_size(px(12.))
                         .dispatch(Box::new(RestartAgent), target, tokens),
                     )
                     .child(

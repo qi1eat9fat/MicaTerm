@@ -136,10 +136,10 @@ fn the_card_has_a_title_row_and_names_the_shell_and_its_folder(cx: &mut TestAppC
         let terminal = window.find(("terminal", 1usize)).bounds();
         let title = window.find(("card-title", 1usize));
         assert_eq!(title.bounds().top(), card.bounds().top());
-        assert_eq!(title.bounds().size.height, px(22.));
+        assert_eq!(title.bounds().size.height, px(26.));
         assert_eq!(title.label(), Some("pwsh"));
-        // 终端在顶行下面 6（终端自己四周留 0.5 rem）、离左边 8（左右尽量铺满）。
-        assert_eq!(terminal.top() - card.bounds().top(), px(28.));
+        // 终端在顶行下面 6.5（终端自己四周留 0.5 rem）、离左边 8（左右尽量铺满）。
+        assert_eq!(terminal.top() - card.bounds().top(), px(32.5));
         assert_eq!(terminal.left() - card.bounds().left(), px(8.));
         // 没有报告目录时是主目录。
         assert_eq!(card.label(), Some("pwsh ~"));
@@ -184,7 +184,7 @@ fn the_status_bar_shows_the_folder_on_the_left(cx: &mut TestAppContext) {
     in_frame(cx, handle, |window, _| {
         let card = window.find(CARD).bounds();
         let status = window.find(("card-status", 1usize));
-        assert_eq!(status.bounds().size.height, px(22.));
+        assert_eq!(status.bounds().size.height, px(26.));
         // 贴着卡片底边。
         assert_eq!(card.bottom(), status.bounds().bottom());
         let label = status.label().expect("the status bar says what it shows");

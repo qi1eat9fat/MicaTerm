@@ -34,9 +34,9 @@ fn the_host_sidebar_lists_every_saved_host_with_its_badge(cx: &mut TestAppContex
         assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "{tops:?}");
         assert_eq!(window.find(host_row(1)).label(), Some("web-01"));
         let row = window.find(host_row(1)).bounds();
-        assert_eq!(row.size.height, px(30.));
+        assert_eq!(row.size.height, px(32.));
         let badge = window.find(("host-badge", 1usize)).bounds();
-        assert_eq!(badge.size.height, px(22.));
+        assert_eq!(badge.size.height, px(24.));
         assert!(row.contains(&badge.center()), "{row:?} {badge:?}");
         assert!(window.try_find(("host-address", 1usize)).is_none());
         // 没探测出系统：名称首字。

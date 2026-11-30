@@ -59,8 +59,8 @@ impl ListPlaceholder {
     }
 }
 
-/// 名称格里图标的边长、图标和名字之间（`.sf-r .nm`：图标在 12，名字在 34）。
-const ICON_SIZE: Pixels = px(14.);
+/// 名称格里图标的边长、图标和名字之间。
+const ICON_SIZE: Pixels = px(16.);
 const ICON_GAP: Pixels = px(8.);
 /// 图标往下挪多少才和名字的字面居中（真程序 150% 实测，ui-lessons 第二节）。
 const ICON_NUDGE: Pixels = px(0.5);

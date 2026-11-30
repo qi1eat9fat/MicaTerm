@@ -90,8 +90,8 @@ impl<'a> SearchBar<'a> {
     /// 画出来；调用方可以继续在返回的元素上挂按键处理。
     pub fn render(self) -> Stateful<Div> {
         let (height, padding, icon_size, clear_size) = match self.chrome {
-            SearchChrome::Filled => (size::SEARCH_INPUT, px(7.), px(11.), px(16.)),
-            SearchChrome::Underline => (size::CONTROL_MD, space::SPACE_8, size::ICON_SM, px(18.)),
+            SearchChrome::Filled => (size::SEARCH_INPUT, px(7.), px(13.), px(18.)),
+            SearchChrome::Underline => (size::CONTROL_MD, space::SPACE_8, size::ICON_SM, px(20.)),
         };
         let mut bar = div()
             .id(self.bar_id)
@@ -101,7 +101,7 @@ impl<'a> SearchBar<'a> {
             .h(height)
             .px(padding)
             .text_size(self.scale.sm)
-            .line_height(px(14.))
+            .line_height(px(16.))
             .text_color(self.tokens.st_dim);
         bar = if self.grow {
             bar.flex_1().min_w_0()
@@ -129,7 +129,7 @@ impl<'a> SearchBar<'a> {
                         .small()
                         .px_0()
                         .text_size(self.scale.sm)
-                        .line_height(px(14.)),
+                        .line_height(px(16.)),
                 ),
             )
             .when(self.has_query, |bar| {
@@ -153,7 +153,7 @@ impl<'a> SearchBar<'a> {
                             cx.stop_propagation();
                         })
                         .on_click(self.on_clear)
-                        .child(Icon::new(IconName::Close).size(px(10.))),
+                        .child(Icon::new(IconName::Close).size(px(11.))),
                 )
             })
     }

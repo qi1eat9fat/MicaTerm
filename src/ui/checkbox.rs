@@ -91,7 +91,7 @@ impl CheckBox {
                 .child(Icon::new(CatalogIcon::Check).size(size::ICON_SM)),
             CheckState::Mixed => square
                 .bg(tokens.brand)
-                .child(div().w(px(6.)).h(px(1.5)).bg(tokens.on_brand)),
+                .child(div().w(px(7.)).h(px(1.5)).bg(tokens.on_brand)),
             CheckState::Unchecked => square.border_1().border_color(tokens.line_strong),
         };
         if let Some((id, label)) = self.identity {

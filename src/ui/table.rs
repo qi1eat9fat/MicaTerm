@@ -31,7 +31,7 @@ const FIRST_CELL_PADDING: Pixels = px(8.);
 const LIST_TOP: Pixels = px(3.);
 const LIST_BOTTOM: Pixels = px(4.);
 /// Sort indicator chevron size.
-const SORT_ICON: Pixels = px(10.);
+const SORT_ICON: Pixels = px(11.);
 
 /// Column width policy.
 #[derive(Clone, Copy, Debug, PartialEq)]

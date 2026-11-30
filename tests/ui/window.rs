@@ -33,7 +33,7 @@ fn the_new_tab_page_lists_new_host_and_local_terminal_with_their_shortcuts(
         assert_eq!(host.label(), Some("New Host"));
         assert_eq!(terminal.label(), Some("Local Terminal"));
         assert!(host.bounds().bottom() <= terminal.bounds().top());
-        assert_eq!(host.bounds().size.height, px(32.));
+        assert_eq!(host.bounds().size.height, px(36.));
         assert_eq!(host.bounds().size.width, px(300.));
         let keys = |id: &'static str| window.find((id, 1usize)).label().map(str::to_owned);
         if cfg!(target_os = "macos") {
@@ -96,7 +96,7 @@ fn the_panel_tools_sit_in_the_title_bar_left_of_the_window_buttons(cx: &mut Test
 
     in_frame(cx, handle, |window, _| {
         let close = window.find("window-close").bounds();
-        assert_eq!(close.size.width, px(22.));
+        assert_eq!(close.size.width, px(26.));
         let title_bar = window.find("title-bar").bounds();
         let mut left = window.find("title-drag").bounds().right();
         for id in [
@@ -134,7 +134,7 @@ fn collapsing_the_host_sidebar_puts_an_expand_button_at_the_left_of_the_tab_rail
             // macOS 收起主机栏时整条侧栏让给红绿灯，展开按钮在标签轨道左边。
             assert!(window.try_find("host-sidebar").is_none());
         } else {
-            assert_eq!(window.find("host-sidebar").bounds().size.width, px(32.));
+            assert_eq!(window.find("host-sidebar").bounds().size.width, px(36.));
         }
         let expand = window.find("expand-host-sidebar");
         assert_eq!(expand.label(), Some("Expand Hosts Sidebar"));
@@ -167,7 +167,7 @@ fn ctrl_shift_b_toggles_the_host_sidebar(cx: &mut TestAppContext) {
         if cfg!(target_os = "macos") {
             assert!(window.try_find("host-sidebar").is_none());
         } else {
-            assert_eq!(window.find("host-sidebar").bounds().size.width, px(32.));
+            assert_eq!(window.find("host-sidebar").bounds().size.width, px(36.));
         }
         assert!(window.find("expand-host-sidebar").visible());
     });

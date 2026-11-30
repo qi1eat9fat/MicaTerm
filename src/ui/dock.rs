@@ -94,7 +94,7 @@ pub fn dock_header(
         .when_some(to, |row, to| {
             row.child(
                 Icon::new(IconName::ArrowRight)
-                    .size(px(11.))
+                    .size(px(12.))
                     .flex_none()
                     .text_color(tokens.st_dim),
             )

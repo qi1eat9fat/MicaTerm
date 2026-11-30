@@ -15,10 +15,10 @@ use crate::theme::space;
 use crate::theme::{Tokens, size};
 use crate::ui::icon_button::TextTooltip;
 
-/// 一个窗口按钮的宽度。
-const CAPTION_WIDTH: Pixels = px(22.);
+/// 一个窗口按钮的宽度（与 `CONTROL_SM + BUTTON_GAP` 对齐，使卡片与面板按钮中心和圆点对齐）。
+const CAPTION_WIDTH: Pixels = px(26.);
 /// 圆点的直径。
-const DOT: Pixels = px(10.);
+const DOT: Pixels = px(11.);
 
 #[derive(Clone, Copy)]
 enum WindowButton {

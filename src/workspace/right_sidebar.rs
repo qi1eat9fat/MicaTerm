@@ -199,7 +199,7 @@ pub(super) fn render_panel_tools(
                         .absolute()
                         .top(px(2.))
                         .right(px(2.))
-                        .size(px(7.))
+                        .size(px(8.))
                         .rounded_full()
                         .border(px(1.5))
                         .border_color(tokens.tabbar)

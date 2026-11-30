@@ -254,7 +254,7 @@ fn render_row(
                         .min_w_0()
                         .truncate()
                         .text_size(scale.body)
-                        .line_height(px(16.))
+                        .line_height(px(18.))
                         .font_weight(WEIGHT_NORMAL)
                         .text_color(tokens.text)
                         .child(snippet.name.clone()),
@@ -267,7 +267,7 @@ fn render_row(
                         .min_w_0()
                         .font_family(MONO_FONT_FAMILY)
                         .text_size(scale.sm)
-                        .line_height(px(14.))
+                        .line_height(px(16.))
                         .child(div().flex_none().text_color(tokens.faint).child("$"))
                         .child(
                             div()

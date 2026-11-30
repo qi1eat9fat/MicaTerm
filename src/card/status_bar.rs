@@ -50,7 +50,7 @@ pub(super) struct StatusBar {
 /// 每一段左右的内边距（对齐原型与 Muxy 紧凑状态栏）。
 const SEGMENT_PAD: f32 = 7.;
 /// 路径前面小文件夹图标的边长、它和路径之间的距离。
-const PATH_ICON: Pixels = px(10.5);
+const PATH_ICON: Pixels = px(12.);
 const PATH_GAP: f32 = 4.;
 /// 路径最多占整条的四成，再长截断。
 const PATH_SHARE: f32 = 0.4;

@@ -42,7 +42,7 @@ use crate::ui::icon_button::TextTooltip;
 /// 一台主机一行的高。
 const ROW_HEIGHT: Pixels = size::SIDEBAR_ROW;
 /// 名称一行的行高。
-const NAME_LINE: Pixels = px(18.);
+const NAME_LINE: Pixels = px(20.);
 /// 徽章边长。
 const BADGE: Pixels = size::HOST_BADGE;
 /// 搜索行里「新建主机」的加号边长、图标边长。

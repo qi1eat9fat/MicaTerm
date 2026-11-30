@@ -91,11 +91,11 @@ struct TabDrag {
 }
 
 /// × 按钮的边长。
-const CLOSE_BUTTON: Pixels = px(16.);
+const CLOSE_BUTTON: Pixels = px(18.);
 /// 叠放的图块最多画几块。
 const MAX_TILES: usize = 3;
 /// 后一块比前一块往右错开多少；每块外面一圈标签底色的宽度。
-const TILE_STEP: Pixels = px(6.);
+const TILE_STEP: Pixels = px(7.);
 const TILE_RING: Pixels = px(1.5);
 /// 图块的边长（`render_tab_tile`）。
 const TILE: Pixels = size::TAB_BADGE;
@@ -539,7 +539,7 @@ fn render_close_button(
             cx.stop_propagation();
             target.dispatch_action(&CloseTab(id), window, cx);
         })
-        .child(Icon::new(CatalogIcon::Close).size(px(11.)))
+        .child(Icon::new(CatalogIcon::Close).size(px(12.)))
 }
 
 /// 拖着的标签，和跟着鼠标的那块预览：标签本身的样子，浮起来。
