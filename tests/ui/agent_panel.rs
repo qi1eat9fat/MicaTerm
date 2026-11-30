@@ -380,7 +380,11 @@ fn antigravity_and_codex_list_and_resume_their_conversations(cx: &mut TestAppCon
     let folder = root.path().join("project");
     std::fs::create_dir(&folder).unwrap();
 
-    // 写一条 Antigravity CLI 历史记录到 conversation_summaries.db。
+    // 写一条 Antigravity CLI 历史记录到 conversation_summaries.db，并放上对应的本体文件；
+    // 再多写一条没有本体文件的残留索引，确认启动框不会把它列出来。
+    let agy_convs = agy_dir.path().join("conversations");
+    std::fs::create_dir_all(&agy_convs).unwrap();
+    std::fs::write(agy_convs.join("agy-conv-1.db"), "db").unwrap();
     let folder_uri = {
         let normalized = folder.to_string_lossy().replace('\\', "/");
         if normalized.starts_with('/') {
@@ -409,6 +413,17 @@ fn antigravity_and_codex_list_and_resume_their_conversations(cx: &mut TestAppCon
             "排查远端磁盘",
             "",
             "2026-11-28 15:41:04+00:00",
+            serde_json::json!([folder_uri.clone()]).to_string(),
+        ),
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO conversation_summaries VALUES (?1, ?2, ?3, ?4, ?5, '', 0)",
+        (
+            "agy-deleted",
+            "已删除的会话",
+            "",
+            "2026-11-29 15:41:04+00:00",
             serde_json::json!([folder_uri]).to_string(),
         ),
     )
@@ -465,13 +480,14 @@ fn antigravity_and_codex_list_and_resume_their_conversations(cx: &mut TestAppCon
     });
     cx.run_until_parked();
 
-    // 1. agy：自动选中最近一条对话，启动带 `--conversation <ID>`。
+    // 1. agy：自动选中最近一条有效对话，残留索引不显示，启动带 `--conversation <ID>`。
     let before = provider.launches().len();
     dispatch(cx, handle, ShowAgent);
     assert_eq!(
         label(cx, handle, ("agent-prep-conversation", 0usize)).as_deref(),
         Some("排查远端磁盘 (selected)")
     );
+    assert!(!has(cx, handle, ("agent-prep-conversation", 1usize)));
     in_frame(cx, handle, |window, cx| {
         window.click("agent-prep-start", cx)
     });

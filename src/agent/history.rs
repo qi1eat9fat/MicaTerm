@@ -1,12 +1,13 @@
 //! 启动框里列的历史对话（2026-11-16 用户定：对话可以挑）：
-//! - Claude Code：`<配置目录>/projects/<文件夹编码>/<会话 ID>.jsonl`，一行一条 JSON。标题先用
-//!   会话标题（`customTitle`），再用摘要（`summary`），再用最后一句提问（`lastPrompt`），都没有时
-//!   用第一句提问；空会话不列。
+//! - Claude Code：`<配置目录>/projects/<文件夹编码>/<会话 ID>.jsonl`，直接读实际存在的 `.jsonl`
+//!   本体文件。标题先用会话标题（`customTitle`），再用摘要（`summary`），再用最后一句提问
+//!   （`lastPrompt`），都没有时用第一句提问；空会话或已删文件不列。
 //! - Codex：`<CODEX_HOME>/sessions/YYYY/MM/DD/rollout-*.jsonl`（第一行 `session_meta` 带 `id` 和
 //!   `cwd`），配合 `session_index.jsonl`（`/rename` 改的标题）和 `state_*.sqlite`（`threads` 表，含
-//!   归档标记和标题）；空会话和已归档会话不列。
+//!   归档标记、标题和 `rollout_path`）；只列本体 `.jsonl` 文件仍存在的非归档、非空会话。
 //! - Antigravity CLI：`~/.gemini/antigravity-cli/conversation_summaries.db` 的
-//!   `conversation_summaries` 表，按 `workspace_uris` 匹配文件夹、过滤掉子 Agent 对话。
+//!   `conversation_summaries` 表，按 `workspace_uris` 匹配文件夹、过滤掉子 Agent 对话，并校验
+//!   `conversations/<ID>.db`（或 `.pb`）本体文件仍存在（避免清理工具删文件后残留的索引记录继续出现）。
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -118,11 +119,13 @@ pub fn claude_conversations(config: &Path, folder: &Path) -> Vec<Conversation> {
         .flatten()
         .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl"))
         .filter_map(|entry| {
-            let meta = entry.metadata().ok()?;
-            meta.is_file().then(|| {
+            let path = entry.path();
+            // 用 std::fs::metadata 校验目标会话文件真实存在（过滤悬空符号链接和空文件）。
+            let meta = std::fs::metadata(&path).ok()?;
+            (meta.is_file() && meta.len() > 0).then(|| {
                 (
                     meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-                    entry.path(),
+                    path,
                 )
             })
         })
@@ -144,8 +147,13 @@ pub fn claude_conversations(config: &Path, folder: &Path) -> Vec<Conversation> {
 }
 
 /// Antigravity CLI 在 `folder` 里的对话，最近用过的在前，最多 [`MAX_LISTED`] 个。
-/// 读 `conversation_summaries.db`（只读），按 `workspace_uris` 匹配 `folder`，过滤子 Agent 对话。
+/// 先检查 `conversations/` 下真实存在的会话文件（`.db` / `.pb`），再读 `conversation_summaries.db`
+/// （只读）按 `workspace_uris` 匹配 `folder`、过滤子 Agent 和已清理掉本体文件的残留索引。
 pub fn antigravity_conversations(config: &Path, folder: &Path) -> Vec<Conversation> {
+    let existing = antigravity_existing_ids(config);
+    if existing.is_empty() {
+        return Vec::new();
+    }
     let db_path = config.join("conversation_summaries.db");
     let Some(conn) = open_readonly_sqlite(&db_path) else {
         return Vec::new();
@@ -171,7 +179,7 @@ pub fn antigravity_conversations(config: &Path, folder: &Path) -> Vec<Conversati
             continue;
         };
         let id = id.trim();
-        if id.is_empty() {
+        if id.is_empty() || !existing.contains(id) {
             continue;
         }
         let uris_raw = row.get::<_, String>(4).unwrap_or_default();
@@ -197,6 +205,29 @@ pub fn antigravity_conversations(config: &Path, folder: &Path) -> Vec<Conversati
     found.sort_by_key(|item| std::cmp::Reverse(item.modified));
     found.truncate(MAX_LISTED);
     found
+}
+
+/// Antigravity CLI 在 `conversations/` 下真实存在的会话 ID（只认 `.db` / `.pb` 本体文件，
+/// 不算 `.db-wal` / `.db-shm` 这类伴随文件）。
+fn antigravity_existing_ids(config: &Path) -> HashSet<String> {
+    let Ok(entries) = std::fs::read_dir(config.join("conversations")) else {
+        return HashSet::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let ext = path.extension()?.to_str()?;
+            if !matches!(ext, "db" | "pb") {
+                return None;
+            }
+            let meta = std::fs::metadata(&path).ok()?;
+            if !meta.is_file() || meta.len() == 0 {
+                return None;
+            }
+            Some(path.file_stem()?.to_string_lossy().into_owned())
+        })
+        .collect()
 }
 
 /// Codex 在 `folder` 里的对话，最近用过的在前，最多 [`MAX_LISTED`] 个。
@@ -404,6 +435,8 @@ fn newest_codex_state_db(config: &Path) -> Option<PathBuf> {
 }
 
 /// 从 Codex 的 `state_*.sqlite` 的 `threads` 表读会话标题、归档状态以及本目录会话。
+/// 只有 `rollout_path` 指向的会话文件真实存在时才直接收入 `matching`；没有 `rollout_path`
+/// 列时仅提供标题和归档标记，实际列表以 `sessions/**/*.jsonl` 为准，避免已删除会话残留。
 fn codex_sqlite_state(
     config: &Path,
     keys: &FolderKeys,
@@ -416,9 +449,14 @@ fn codex_sqlite_state(
     let Some(conn) = open_readonly_sqlite(&db_path) else {
         return state;
     };
-    let Ok(mut stmt) = conn.prepare("SELECT id, cwd, title, updated_at, archived FROM threads")
-    else {
-        return state;
+    let (mut stmt, has_rollout_path) = match conn
+        .prepare("SELECT id, cwd, title, updated_at, archived, rollout_path FROM threads")
+    {
+        Ok(stmt) => (stmt, true),
+        Err(_) => match conn.prepare("SELECT id, cwd, title, updated_at, archived FROM threads") {
+            Ok(stmt) => (stmt, false),
+            Err(_) => return state,
+        },
     };
     let Ok(mut rows) = stmt.query([]) else {
         return state;
@@ -439,6 +477,13 @@ fn codex_sqlite_state(
         let sqlite_title = row.get::<_, String>(2).ok().and_then(|t| clean(&t));
         if let Some(title) = &sqlite_title {
             state.titles.insert(id.to_string(), title.clone());
+        }
+        if !has_rollout_path {
+            continue;
+        }
+        let rollout_path = row.get::<_, String>(5).unwrap_or_default();
+        if !codex_rollout_exists(config, &rollout_path) {
+            continue;
         }
         let cwd = row.get::<_, String>(1).unwrap_or_default();
         if cwd.is_empty() || !keys.matches(Path::new(&cwd)) {
@@ -464,19 +509,36 @@ fn codex_sqlite_state(
     state
 }
 
-/// 递归收集 `dir` 下所有 `.jsonl` 文件和它们的修改时间。
+fn codex_rollout_exists(config: &Path, raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let path = Path::new(trimmed);
+    let resolved = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        config.join(path)
+    };
+    std::fs::metadata(&resolved).is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+}
+
+/// 递归收集 `dir` 下所有真实存在的 `.jsonl` 文件和它们的修改时间。
 fn collect_jsonl_files(dir: &Path, out: &mut Vec<(SystemTime, PathBuf)>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        let Ok(meta) = entry.metadata() else {
+        let Ok(meta) = std::fs::metadata(&path) else {
             continue;
         };
         if meta.is_dir() {
             collect_jsonl_files(&path, out);
-        } else if meta.is_file() && path.extension().is_some_and(|ext| ext == "jsonl") {
+        } else if meta.is_file()
+            && meta.len() > 0
+            && path.extension().is_some_and(|ext| ext == "jsonl")
+        {
             out.push((meta.modified().unwrap_or(UNIX_EPOCH), path));
         }
     }
@@ -867,6 +929,15 @@ mod tests {
             "空会话不列；最近的在前"
         );
         assert_eq!(listed[0].modified, at(30));
+
+        // 删除会话文件或留下 0 字节文件后，不再出现在列表里。
+        std::fs::remove_file(dir.join("last-prompt.jsonl")).unwrap();
+        std::fs::write(dir.join("zero-byte.jsonl"), "").unwrap();
+        let after_delete: Vec<String> = claude_conversations(config.path(), folder)
+            .into_iter()
+            .map(|it| it.id)
+            .collect();
+        assert_eq!(after_delete, ["titled", "first-prompt"]);
     }
 
     #[test]
@@ -874,6 +945,22 @@ mod tests {
         let config = tempfile::tempdir().unwrap();
         let folder = Path::new(r"E:\vibe\工作 目录");
         assert!(antigravity_conversations(config.path(), folder).is_empty());
+
+        let conv_dir = config.path().join("conversations");
+        std::fs::create_dir_all(&conv_dir).unwrap();
+        for name in [
+            "older.pb",
+            "newest.db",
+            "subagent.db",
+            "other-folder.db",
+            "empty.db",
+            // 仅剩伴随 WAL 文件（本体已删）不算存在。
+            "deleted.db-wal",
+        ] {
+            std::fs::write(conv_dir.join(name), "data").unwrap();
+        }
+        // 0 字节的空本体文件也不算有效会话。
+        std::fs::write(conv_dir.join("zero.db"), "").unwrap();
 
         let db = Connection::open(config.path().join("conversation_summaries.db")).unwrap();
         db.execute_batch(
@@ -910,6 +997,32 @@ mod tests {
                 "预览",
                 "2026-11-28 15:41:04.753241+00:00",
                 r#"["file:///e:/vibe/工作 目录"]"#,
+                "",
+                0,
+            ),
+        )
+        .unwrap();
+        db.execute(
+            insert,
+            (
+                "deleted",
+                "已被外部清理工具删除的会话",
+                "",
+                "2026-11-29 04:00:00+00:00",
+                r#"["file:///E:/vibe/工作 目录"]"#,
+                "",
+                0,
+            ),
+        )
+        .unwrap();
+        db.execute(
+            insert,
+            (
+                "zero",
+                "空文件会话",
+                "",
+                "2026-11-29 03:30:00+00:00",
+                r#"["file:///E:/vibe/工作 目录"]"#,
                 "",
                 0,
             ),
@@ -964,7 +1077,7 @@ mod tests {
         assert_eq!(
             seen,
             [("newest", "最近一次"), ("older", "用预览当标题")],
-            "按目录过滤、最近的在前、子 Agent 和空会话不列"
+            "按目录过滤、最近的在前、子 Agent、空会话和本体已删的索引记录不列"
         );
     }
 
@@ -990,7 +1103,7 @@ mod tests {
             at(1_795_800_100),
         );
 
-        // 2. 在 session_index.jsonl 里改过名的会话：取最后一次改的名字。
+        // 2. 在 session_index.jsonl 里改过名的会话：取最后一次改的名字；并混入已删会话的残留索引。
         write(
             &day,
             "rollout-2026-11-28T11-00-00-id-renamed",
@@ -1006,6 +1119,8 @@ mod tests {
                 r#"{"id":"id-renamed","thread_name":"旧名字"}"#,
                 "\n",
                 r#"{"id":"id-renamed","thread_name":"新名字"}"#,
+                "\n",
+                r#"{"id":"id-deleted","thread_name":"已删会话"}"#,
                 "\n",
             ),
         )
@@ -1031,7 +1146,11 @@ mod tests {
             at(1_795_800_600),
         );
 
-        // 4. state_5.sqlite：标记 id-archived 归档，另有一条仅在 sqlite 里的会话。
+        // 4. state_5.sqlite：标记 id-archived 归档；id-sqlite 指向真实存在的 rollout 文件；
+        // id-deleted 指向已删除的文件（不应出现）。
+        let external_rollout = config.path().join("custom-rollout.jsonl");
+        std::fs::write(&external_rollout, "{}\n").unwrap();
+        let missing_rollout = config.path().join("deleted-rollout.jsonl");
         let db = Connection::open(config.path().join("state_5.sqlite")).unwrap();
         db.execute_batch(
             "CREATE TABLE threads (
@@ -1039,18 +1158,38 @@ mod tests {
                 cwd TEXT NOT NULL,
                 title TEXT NOT NULL,
                 updated_at INTEGER NOT NULL,
-                archived INTEGER NOT NULL DEFAULT 0
+                archived INTEGER NOT NULL DEFAULT 0,
+                rollout_path TEXT NOT NULL DEFAULT ''
             );",
         )
         .unwrap();
         db.execute(
-            "INSERT INTO threads VALUES (?1, ?2, ?3, ?4, ?5)",
-            ("id-archived", r"E:\vibe\MicaTerm", "已归档", 1_795_800_600i64, 1),
+            "INSERT INTO threads VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            ("id-archived", r"E:\vibe\MicaTerm", "已归档", 1_795_800_600i64, 1, ""),
         )
         .unwrap();
         db.execute(
-            "INSERT INTO threads VALUES (?1, ?2, ?3, ?4, ?5)",
-            ("id-sqlite", r"E:\vibe\MicaTerm", "来自 SQLite 的会话", 1_795_800_200i64, 0),
+            "INSERT INTO threads VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            (
+                "id-sqlite",
+                r"E:\vibe\MicaTerm",
+                "来自 SQLite 的会话",
+                1_795_800_200i64,
+                0,
+                external_rollout.to_string_lossy().as_ref(),
+            ),
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO threads VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            (
+                "id-deleted",
+                r"E:\vibe\MicaTerm",
+                "已删除文件的残留索引",
+                1_795_800_900i64,
+                0,
+                missing_rollout.to_string_lossy().as_ref(),
+            ),
         )
         .unwrap();
         drop(db);
@@ -1066,7 +1205,8 @@ mod tests {
                 ("id-renamed", "新名字"),
                 ("id-sqlite", "来自 SQLite 的会话"),
                 ("id-rollout", "修一下 agy 续聊"),
-            ]
+            ],
+            "本体文件已删的索引记录不列"
         );
     }
 
