@@ -447,3 +447,90 @@ fn a_narrow_window_puts_the_control_under_its_title(cx: &mut TestAppContext) {
         "窄窗口：换到下面 {title:?} {input:?}"
     );
 }
+
+/// Agent 命令下拉只列本机检测到的命令，切换后立即写入设置；点恢复默认回到自动检测。
+#[gpui_kit::test]
+fn the_agent_command_dropdown_lists_detected_agents_and_updates_settings(cx: &mut TestAppContext) {
+    let bin = tempfile::tempdir().unwrap();
+    let touch = |name: &str| std::fs::write(bin.path().join(name), "").unwrap();
+    touch(if cfg!(windows) {
+        "claude.exe"
+    } else {
+        "claude"
+    });
+    touch(if cfg!(windows) { "codex.cmd" } else { "codex" });
+    touch(if cfg!(windows) { "agy.exe" } else { "agy" });
+
+    let services = WorkspaceServices {
+        agent_path: Some(bin.path().as_os_str().to_os_string()),
+        ..fake_services()
+    };
+    let (handle, workspace) = open_workspace_with(cx, settings_store(), services);
+    open_category(cx, handle);
+    cx.run_until_parked();
+
+    in_frame(cx, handle, |window, cx| {
+        assert_eq!(
+            window.find("agent-command").label(),
+            Some("Automatic (Claude Code)")
+        );
+        window.click("agent-command", cx);
+    });
+    cx.run_until_parked();
+
+    in_frame(cx, handle, |window, cx| {
+        assert_eq!(
+            window.find(("menu-option", 0usize)).label(),
+            Some("Automatic (Claude Code)")
+        );
+        assert_eq!(
+            window.find(("menu-option", 1usize)).label(),
+            Some("Claude Code (claude)")
+        );
+        assert_eq!(
+            window.find(("menu-option", 2usize)).label(),
+            Some("Codex (codex)")
+        );
+        assert_eq!(
+            window.find(("menu-option", 3usize)).label(),
+            Some("Antigravity (agy)")
+        );
+        window.click(("menu-option", 3usize), cx);
+    });
+    cx.run_until_parked();
+
+    let saved = cx.update(|cx| {
+        workspace
+            .read(cx)
+            .settings()
+            .read(cx)
+            .settings()
+            .cli
+            .agent_command
+    });
+    assert_eq!(saved.as_deref(), Some("agy"));
+    in_frame(cx, handle, |window, cx| {
+        assert_eq!(
+            window.find("agent-command").label(),
+            Some("Antigravity (agy)")
+        );
+        window.click("agent-command-reset", cx);
+    });
+    cx.run_until_parked();
+    let reset = cx.update(|cx| {
+        workspace
+            .read(cx)
+            .settings()
+            .read(cx)
+            .settings()
+            .cli
+            .agent_command
+    });
+    assert_eq!(reset, None);
+    in_frame(cx, handle, |window, _| {
+        assert_eq!(
+            window.find("agent-command").label(),
+            Some("Automatic (Claude Code)")
+        );
+    });
+}

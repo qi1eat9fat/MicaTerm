@@ -23,7 +23,10 @@ pub use prep::{
     ListConversations, OnReady, Prep, PrepStep, StartChoice, StartOptions, open_prep_dialog,
     prep_steps,
 };
-pub use program::{AgentProgram, agent_program, agent_program_on};
+pub use program::{
+    AgentProgram, agent_icon_path, agent_program, agent_program_on, detected_agent_programs,
+    detected_agent_programs_on,
+};
 pub use prompt::{Handoff, handoff_prompt};
 pub use screen::{ScreenState, read_screen};
 pub use state::{AgentState, AgentTracker, HookEvent, state_label};

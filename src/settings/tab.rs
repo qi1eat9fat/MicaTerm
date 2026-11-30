@@ -4,6 +4,7 @@
 //!
 //! 分类是一张表（`CATEGORIES`）：加一类只要往表里加一项、加一个页面函数。
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -76,6 +77,8 @@ pub struct SettingsPaths {
     pub cli: CliStatus,
     /// 命令和 Skill 装没装（设置 › Agent 的安装行）；`None` 时那几行不出现。
     pub cli_integration: Option<Entity<CliIntegration>>,
+    /// 检测 Agent 命令时查的 `PATH`；生产是 `None`（本机 `PATH` + 已知安装目录），测试注入假目录。
+    pub agent_path: Option<OsString>,
 }
 
 /// 设置标签的内容。
@@ -111,9 +114,10 @@ impl SettingsTab {
             data_dir,
             cli,
             cli_integration,
+            agent_path,
         } = paths;
         let local_shell = cx.new(|cx| LocalShellEditor::new(store.clone(), window, cx));
-        let agent_command = cx.new(|cx| AgentCommandEditor::new(store.clone(), window, cx));
+        let agent_command = cx.new(|cx| AgentCommandEditor::new(store.clone(), agent_path, cx));
         let local_directory =
             cx.new(|cx| LocalDirectoryEditor::new(store.clone(), downloads, window, cx));
         let mut subscriptions = vec![cx.observe(&store, |_, _, cx| cx.notify())];

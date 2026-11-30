@@ -50,6 +50,7 @@ impl Workspace {
             data_dir: self.services.data_dir.clone(),
             cli: self.services.cli.status(),
             cli_integration: Some(self.cli_integration.clone()),
+            agent_path: self.services.agent_path.clone(),
         };
         let store = self.settings.clone();
         let settings = cx.new(|cx| SettingsTab::new(store, paths, window, cx));

@@ -95,6 +95,7 @@ macro_rules! brand_icons {
 }
 
 brand_icons!(
+    "antigravity",
     "bun",
     "claude",
     "deno",

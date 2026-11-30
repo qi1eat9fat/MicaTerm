@@ -93,6 +93,14 @@ const PROGRAMS: &[Entry] = &[
         false,
     ),
     (
+        "agy",
+        "Antigravity",
+        "icons/brands/antigravity.svg",
+        0x3186ff,
+        0xffffff,
+        false,
+    ),
+    (
         "node",
         "Node",
         "icons/brands/nodedotjs.svg",

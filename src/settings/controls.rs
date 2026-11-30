@@ -244,6 +244,42 @@ pub const MENU_OPTION: &str = "menu-option";
 /// 设置里下拉菜单一项的高。
 const MENU_OPTION_HEIGHT: Pixels = size::MENU_ROW;
 
+/// 下拉菜单项和触发框里的前导图标。
+#[derive(Clone, Copy, Debug)]
+pub enum MenuIcon {
+    /// 应用内置的 Lucide 图标（用次要色）。
+    Catalog(CatalogIcon),
+    /// 品牌 SVG 路径和可选固定品牌色（`None` 时跟随正文色，深浅主题都看得清）。
+    Brand {
+        path: &'static str,
+        color: Option<u32>,
+    },
+}
+
+impl MenuIcon {
+    pub fn render(self, tokens: &Tokens) -> AnyElement {
+        match self {
+            MenuIcon::Catalog(name) => Icon::new(name)
+                .size(px(14.))
+                .flex_none()
+                .text_color(tokens.st_dim)
+                .into_any_element(),
+            MenuIcon::Brand { path, color } => {
+                let ink: Hsla = match color {
+                    Some(hex) => rgb(hex).into(),
+                    None => tokens.text,
+                };
+                Icon::default()
+                    .path(path)
+                    .size(px(14.))
+                    .flex_none()
+                    .text_color(ink)
+                    .into_any_element()
+            }
+        }
+    }
+}
+
 /// 设置里下拉菜单的一项：字是界面字号。gpui-component 的菜单项写死了 `text_sm`（0.875rem，
 /// Windows 上约 10.5），比设置里的字小一圈，所以自己画文字；`checked` 的勾照旧由菜单画。
 /// `index` 是它在选项里排第几（不算分隔线），给元素 id 用。
@@ -253,15 +289,29 @@ pub fn menu_option(
     checked: bool,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> PopupMenuItem {
+    menu_option_with_icon(index, label, None, checked, on_click)
+}
+
+/// 同 [`menu_option`]，可选在文字前面画一个小图标。
+pub fn menu_option_with_icon(
+    index: usize,
+    label: SharedString,
+    icon: Option<MenuIcon>,
+    checked: bool,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> PopupMenuItem {
     PopupMenuItem::element(move |_, cx| {
+        let tokens = Tokens::current(cx);
         div()
             .id((MENU_OPTION, index))
             .test_support()
             .aria_label(label.clone())
             .flex()
             .items_center()
+            .gap(space::SPACE_8)
             .h(MENU_OPTION_HEIGHT)
             .text_size(TypeScale::current(cx).sm)
+            .children(icon.map(|icon| icon.render(&tokens)))
             .child(label.clone())
     })
     .checked(checked)
@@ -368,6 +418,15 @@ pub fn segmented_with_height(
 pub struct SelectBox {
     base: Stateful<Div>,
     selected: bool,
+}
+
+impl SelectBox {
+    pub fn new(base: Stateful<Div>) -> Self {
+        Self {
+            base,
+            selected: false,
+        }
+    }
 }
 
 impl Styled for SelectBox {

@@ -52,6 +52,30 @@ impl AgentProgram {
             AgentKind::Generic => None,
         }
     }
+
+    /// 品牌图标的资源路径（`icons/brands/...svg`）；认不出的程序是 `None`。
+    pub fn icon_path(&self) -> Option<&'static str> {
+        self.kind.and_then(agent_icon_path)
+    }
+
+    /// 已知 Agent 的简短命令名（`claude`、`codex`、`agy`）。
+    pub fn cli_name(&self) -> Option<&'static str> {
+        let kind = self.kind?;
+        DETECTED
+            .iter()
+            .find(|(_, detected)| *detected == kind)
+            .map(|(name, _)| *name)
+    }
+}
+
+/// 三个内置 Agent 对应的品牌图标资源路径（用于设置下拉框等处区分）。
+pub fn agent_icon_path(kind: AgentKind) -> Option<&'static str> {
+    match kind {
+        AgentKind::ClaudeCode => Some("icons/brands/claude.svg"),
+        AgentKind::Codex => Some("icons/brands/openai.svg"),
+        AgentKind::Antigravity => Some("icons/brands/antigravity.svg"),
+        AgentKind::Generic => None,
+    }
 }
 
 /// 不在 `PATH` 里、自动检测也认的一份安装。
@@ -60,6 +84,22 @@ struct KnownInstall {
     kind: AgentKind,
     file: PathBuf,
     bundled: bool,
+}
+
+/// 本机检测到的所有 Agent，按优先顺序（Claude Code、Codex、Antigravity CLI）。阻塞：会看文件系统。
+pub fn detected_agent_programs() -> Vec<AgentProgram> {
+    detected_agent_programs_on(None)
+}
+
+/// 同 [`detected_agent_programs`]，在 `path` 里找（`None` 是这个进程的 `PATH` 加上本机已知安装位置）。
+pub fn detected_agent_programs_on(path: Option<&OsStr>) -> Vec<AgentProgram> {
+    let own = std::env::var_os("PATH").unwrap_or_default();
+    let extensions = std::env::var_os("PATHEXT");
+    let known = match path {
+        Some(_) => Vec::new(),
+        None => known_installs(),
+    };
+    detected_agent_programs_in(path.unwrap_or(&own), extensions.as_deref(), &known)
 }
 
 /// 设置里的命令（`None` 或空白是自动检测）对应的 Agent；自动检测没找到时 `None`。
@@ -78,6 +118,35 @@ pub fn agent_program_on(setting: Option<&str>, path: Option<&OsStr>) -> Option<A
         None => known_installs(),
     };
     agent_program_in(setting, path.unwrap_or(&own), extensions.as_deref(), &known)
+}
+
+fn detected_agent_programs_in(
+    path: &OsStr,
+    extensions: Option<&OsStr>,
+    known: &[KnownInstall],
+) -> Vec<AgentProgram> {
+    DETECTED
+        .iter()
+        .filter_map(|(name, kind)| {
+            if on_path(name, path, extensions) {
+                return Some(AgentProgram {
+                    command: name.to_string(),
+                    name: kind.label(),
+                    kind: Some(*kind),
+                    bundled: false,
+                });
+            }
+            known
+                .iter()
+                .find(|install| install.kind == *kind)
+                .map(|install| AgentProgram {
+                    command: format!("\"{}\"", install.file.display()),
+                    name: kind.label(),
+                    kind: Some(*kind),
+                    bundled: install.bundled,
+                })
+        })
+        .collect()
 }
 
 fn agent_program_in(
@@ -106,25 +175,9 @@ fn agent_program_in(
             bundled: false,
         });
     }
-    DETECTED.iter().find_map(|(name, kind)| {
-        if on_path(name, path, extensions) {
-            return Some(AgentProgram {
-                command: name.to_string(),
-                name: kind.label(),
-                kind: Some(*kind),
-                bundled: false,
-            });
-        }
-        known
-            .iter()
-            .find(|install| install.kind == *kind)
-            .map(|install| AgentProgram {
-                command: format!("\"{}\"", install.file.display()),
-                name: kind.label(),
-                kind: Some(*kind),
-                bundled: install.bundled,
-            })
-    })
+    detected_agent_programs_in(path, extensions, known)
+        .into_iter()
+        .next()
 }
 
 /// 命令行的第一个词（程序），去掉包着它的引号。
@@ -430,6 +483,50 @@ mod tests {
         let other = agent_program_in(Some("aider"), empty, None, &[]).unwrap();
         assert!(!other.can_resume());
         assert_eq!(other.resume_args("abc"), None);
+    }
+
+    #[test]
+    fn detected_agent_programs_lists_every_available_agent_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().as_os_str();
+        let file = |name: &str| std::fs::write(dir.path().join(name), "").unwrap();
+        file(if cfg!(windows) { "codex.cmd" } else { "codex" });
+        file(if cfg!(windows) { "agy.exe" } else { "agy" });
+
+        let bundled = PathBuf::from(r"C:\Claude\claude-code\2.1.325\claude.exe");
+        let known = [KnownInstall {
+            kind: AgentKind::ClaudeCode,
+            file: bundled.clone(),
+            bundled: true,
+        }];
+        let found = detected_agent_programs_in(path, None, &known);
+        let summary: Vec<(Option<AgentKind>, Option<&str>, Option<&str>, bool)> = found
+            .iter()
+            .map(|p| (p.kind, p.cli_name(), p.icon_path(), p.bundled))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (
+                    Some(AgentKind::ClaudeCode),
+                    Some("claude"),
+                    Some("icons/brands/claude.svg"),
+                    true,
+                ),
+                (
+                    Some(AgentKind::Codex),
+                    Some("codex"),
+                    Some("icons/brands/openai.svg"),
+                    false,
+                ),
+                (
+                    Some(AgentKind::Antigravity),
+                    Some("agy"),
+                    Some("icons/brands/antigravity.svg"),
+                    false,
+                ),
+            ]
+        );
     }
 
     #[test]
