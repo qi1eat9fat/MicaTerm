@@ -238,6 +238,7 @@ impl RenderOnce for TerminalFontPreview {
                         (lines, drawn)
                     },
                     move |bounds, (lines, drawn), window, cx| {
+                        let bounds = window.pixel_snap_bounds(bounds);
                         for mut quad in drawn {
                             quad.bounds.origin += bounds.origin;
                             window.paint_quad(quad);

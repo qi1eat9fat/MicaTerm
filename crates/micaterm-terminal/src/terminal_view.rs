@@ -1763,7 +1763,8 @@ impl Element for TerminalElement {
         let ime_cursor_bounds = state.ime_cursor_bounds;
         view.update(cx, |view, _| view.set_viewport(viewport, ime_cursor_bounds));
 
-        let mask = ContentMask { bounds };
+        let snapped = viewport.geometry.bounds;
+        let mask = ContentMask { bounds: snapped };
         window.with_content_mask(Some(mask), |window| {
             for background in state.backgrounds.drain(..) {
                 window.paint_quad(background);
@@ -1774,12 +1775,12 @@ impl Element for TerminalElement {
             for (row, line) in state.lines.iter().enumerate() {
                 let _ = line.paint(
                     point(
-                        bounds.left(),
-                        bounds.top() + state.viewport.geometry.line_height * row as f32,
+                        snapped.left(),
+                        snapped.top() + state.viewport.geometry.line_height * row as f32,
                     ),
                     state.viewport.geometry.line_height,
                     TextAlign::Left,
-                    Some(bounds.size.width),
+                    Some(snapped.size.width),
                     window,
                     cx,
                 );
